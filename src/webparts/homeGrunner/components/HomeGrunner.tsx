@@ -15,6 +15,16 @@ interface INewsVideo {
   embedUrl?: string;
 }
 
+interface INoticiaLink {
+  ID: number;
+  Title: string;
+  Resumo?: string;
+  Created?: string;
+  StatusNoticia?: unknown;
+  ConteudoNoticia?: string;
+  VideoURL?: unknown;
+}
+
 const getHyperlinkUrl = (value: unknown): string => {
   if (typeof value === 'string') return value.trim();
   if (value && typeof value === 'object') {
@@ -393,6 +403,7 @@ const NewsVideoModal: React.FunctionComponent<INewsVideoModalProps> = ({ video, 
 interface IHomeGrunnerState {
   isChamadoModalOpen: boolean;
   noticiasReais: any[];
+  noticiaDirecionada?: INoticiaLink;
   aniversariantesReais: any[];
   eventosReais: any[];
   loading: boolean;
@@ -455,6 +466,14 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   private videoModalScrollPositions: { element: HTMLElement; top: number; left: number }[] = [];
   private videoModalRestoreFrame?: number;
   private conteudoNoticiasCache = new WeakMap<object, { html: string; temConteudo: boolean }>();
+  private readonly camposNoticias = 'ID,Title,Resumo,ImagemURL,VideoURL,LinkNoticia,ConteudoNoticia,StatusNoticia,Created,Attachments,AttachmentFiles/ServerRelativeUrl';
+  private contentAreaRef = React.createRef<HTMLDivElement>();
+  private newsSectionRef = React.createRef<HTMLElement>();
+  private noticiaLinkId?: number;
+  private direcionamentoStatus: 'pending' | 'processing' | 'done' = 'pending';
+  private direcionamentoFrame?: number;
+  private noticiasRequestSeq = 0;
+  private disposed = false;
 
   constructor(props: IHomeGrunnerProps) {
     super(props);
@@ -634,17 +653,18 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
     this.setState({ isBannerMuted: muted });
   }
 
-  private abrirModalVideo = (noticia: any, event: React.MouseEvent<HTMLElement>): void => {
-    event.stopPropagation();
+  private abrirModalVideo = (noticia: any, event?: React.MouseEvent<HTMLElement>, origem?: HTMLElement): void => {
+    event?.stopPropagation();
+    const trigger = event?.currentTarget || origem;
     const video = getNewsVideo(noticia.VideoURL);
-    if (!video.isMp4 || this.videoModalActive) return;
+    if (!video.isMp4 || this.videoModalActive || !trigger) return;
     if (this.videoModalRestoreFrame !== undefined) {
       window.cancelAnimationFrame(this.videoModalRestoreFrame);
       this.videoModalRestoreFrame = undefined;
     }
     // Inclui a área rolável da Home e os ancestrais do canvas SharePoint.
     this.videoModalScrollPositions = [];
-    for (let element: HTMLElement | null = event.currentTarget; element; element = element.parentElement) {
+    for (let element: HTMLElement | null = trigger; element; element = element.parentElement) {
       this.videoModalScrollPositions.push({ element, top: element.scrollTop, left: element.scrollLeft });
     }
     // O bloqueio síncrono também impede play() pendente antes do próximo render.
@@ -652,7 +672,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
     const player = this.bannerVideoRef.current;
     if (player) { player.muted = true; player.pause(); }
     this.articleVideoRef.current?.pause();
-    this.videoModalTrigger = event.currentTarget;
+    this.videoModalTrigger = trigger;
     this.setState({
       isBannerMuted: true,
       videoModal: { url: video.url, title: noticia.Title, image: this.getImagemNoticia(noticia) }
@@ -683,16 +703,10 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   }
 
   public componentDidMount(): void {
+    this.noticiaLinkId = this.getNoticiaIdDaUrl();
     this.carregarDadosIniciais();
 
     window.addEventListener('abrirMeusChamadosGrunner', this.abrirModalMeusChamados as EventListener);
-
-    const urlParams = new URLSearchParams(window.location.search);
-    const noticiaIdParam = urlParams.get('noticiaId');
-
-    if (noticiaIdParam) {
-      this.setState({ expandedNoticiaId: parseInt(noticiaIdParam, 10) });
-    }
 
     if (this.shouldHideSharePointChrome()) {
       const applyFixes = (): void => {
@@ -715,6 +729,8 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   }
 
   public componentWillUnmount(): void {
+    this.disposed = true;
+    if (this.direcionamentoFrame !== undefined) window.cancelAnimationFrame(this.direcionamentoFrame);
     if (this.videoModalRestoreFrame !== undefined) window.cancelAnimationFrame(this.videoModalRestoreFrame);
     this.videoModalScrollPositions = [];
     this.videoModalActive = true;
@@ -1265,29 +1281,131 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
     }
   }
 
+  private getNoticiaIdDaUrl = (): number | undefined => {
+    const values = new URLSearchParams(window.location.search).getAll('noticiaId');
+    if (values.length !== 1 || !/^\d+$/.test(values[0].trim())) return undefined;
+    const id = Number(values[0]);
+    return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 ? id : undefined;
+  }
+
+  private getFiltroVisibilidadeNoticias = (): string => {
+    return this.state.isMarketingUser ? '' : "(StatusNoticia eq 'Publicado' or StatusNoticia eq null)";
+  }
+
+  private podeExibirNoticia = (noticia: INoticiaLink): boolean => {
+    return this.state.isMarketingUser || noticia.StatusNoticia === 'Publicado' || noticia.StatusNoticia === null;
+  }
+
+  private buscarNoticiaPorId = async (id: number): Promise<INoticiaLink | undefined> => {
+    try {
+      const visibilidade = this.getFiltroVisibilidadeNoticias();
+      const filtro = `ID eq ${id}${visibilidade ? ` and ${visibilidade}` : ''}`;
+      const url = `${this.props.context.pageContext.web.absoluteUrl}/_api/web/lists/getbytitle('NoticiasGrunner')/items?$select=${this.camposNoticias}&$expand=AttachmentFiles&$filter=${filtro}&$top=1`;
+      const response = await this.props.context.spHttpClient.get(url, SPHttpClient.configurations.v1);
+      if (!response.ok || this.disposed) return undefined;
+      const data = await response.json() as { value?: INoticiaLink[] };
+      const noticia = Array.isArray(data.value) ? data.value.find(item => item.ID === id) : undefined;
+      return noticia && this.podeExibirNoticia(noticia) ? noticia : undefined;
+    } catch {
+      if (!this.disposed) console.warn('Não foi possível consultar a notícia solicitada.');
+      return undefined;
+    }
+  }
+
+  private getOutrasNoticias = (): INoticiaLink[] => {
+    const noticias: INoticiaLink[] = this.state.noticiasReais;
+    const outras = noticias.slice(1);
+    const direcionada = this.state.noticiaDirecionada;
+    if (!direcionada || !this.podeExibirNoticia(direcionada) || noticias.some(item => item.ID === direcionada.ID)) return outras;
+    // O destaque e a ordem dos itens paginados permanecem intactos.
+    const data = Date.parse(direcionada.Created || '');
+    const index = outras.findIndex(item => data > Date.parse(item.Created || ''));
+    const posicao = index < 0 ? outras.length : index;
+    return [...outras.slice(0, posicao), direcionada, ...outras.slice(posicao)];
+  }
+
+  private direcionarNoticiaDaUrl = async (): Promise<void> => {
+    const id = this.noticiaLinkId;
+    if (!id || this.disposed || this.direcionamentoStatus !== 'pending') return;
+    this.direcionamentoStatus = 'processing';
+    try {
+      const carregada = this.state.noticiasReais.find((item: INoticiaLink) => item.ID === id) as INoticiaLink | undefined;
+      const encontrada = carregada || await this.buscarNoticiaPorId(id);
+      if (this.disposed) return;
+      const atualizada = this.state.noticiasReais.find((item: INoticiaLink) => item.ID === id) as INoticiaLink | undefined;
+      const noticia = atualizada || encontrada;
+      if (!noticia || !this.podeExibirNoticia(noticia)) {
+        this.direcionamentoStatus = 'done';
+        return;
+      }
+      this.setState({
+        noticiaDirecionada: noticia,
+        expandedNoticiaId: this.noticiaPodeExpandir(noticia) ? noticia.ID : null
+      }, () => {
+        if (this.disposed) return;
+        this.direcionamentoFrame = window.requestAnimationFrame(() => {
+          this.direcionamentoFrame = undefined;
+          this.direcionamentoStatus = 'done';
+          if (this.disposed) return;
+          const area = this.contentAreaRef.current;
+          const publicacao = this.newsSectionRef.current?.querySelector<HTMLElement>(`[data-noticia-id="${id}"]`);
+          if (!area || !publicacao) return;
+          // Alinha o canvas visível do SharePoint e depois sua área interna de rolagem.
+          area.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'auto' });
+          area.scrollTop = Math.max(0, area.scrollTop + publicacao.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientTop);
+          if (getNewsVideo(noticia.VideoURL).isMp4 && !this.noticiaTemConteudo(noticia)) {
+            this.direcionamentoFrame = window.requestAnimationFrame(() => {
+              this.direcionamentoFrame = undefined;
+              if (this.disposed || !publicacao.isConnected) return;
+              const origem = publicacao.querySelector<HTMLElement>('button[aria-haspopup="dialog"]') || publicacao;
+              this.abrirModalVideo(noticia, undefined, origem);
+            });
+          }
+        });
+      });
+    } catch {
+      this.direcionamentoStatus = 'done';
+      if (!this.disposed) console.warn('Não foi possível direcionar a notícia solicitada.');
+    }
+  }
+
   private buscarNoticias = async () => {
+    const request = ++this.noticiasRequestSeq;
     try {
       // MÁGICA DE PROTEÇÃO: 
       // Se for marketing: traz TUDO (rascunhos e publicados).
       // Se não for marketing: traz apenas os 'Publicado' OU os antigos que estão em branco (null).
-      const filtroStatus = this.state.isMarketingUser
-        ? ""
-        : "&$filter=(StatusNoticia eq 'Publicado' or StatusNoticia eq null)";
+      const visibilidade = this.getFiltroVisibilidadeNoticias();
+      const filtroStatus = visibilidade ? `&$filter=${visibilidade}` : '';
 
-      const url = `${this.props.context.pageContext.web.absoluteUrl}/_api/web/lists/getbytitle('NoticiasGrunner')/items?$select=ID,Title,Resumo,ImagemURL,VideoURL,LinkNoticia,ConteudoNoticia,StatusNoticia,Attachments,AttachmentFiles/ServerRelativeUrl&$expand=AttachmentFiles&$top=${this.state.limiteNoticias}&$orderby=Created desc${filtroStatus}`;
+      const url = `${this.props.context.pageContext.web.absoluteUrl}/_api/web/lists/getbytitle('NoticiasGrunner')/items?$select=${this.camposNoticias}&$expand=AttachmentFiles&$top=${this.state.limiteNoticias}&$orderby=Created desc${filtroStatus}`;
 
       const response = await this.props.context.spHttpClient.get(url, SPHttpClient.configurations.v1);
+      if (!response.ok) throw new Error('Falha ao consultar notícias.');
       const data = await response.json();
-
-      if (data?.value) this.setState(prevState => {
-        const expandida = data.value.find((noticia: { ID: number }) => noticia.ID === prevState.expandedNoticiaId);
+      const noticias = data?.value as INoticiaLink[] | undefined;
+      if (!Array.isArray(noticias) || this.disposed || request !== this.noticiasRequestSeq) return;
+      const anterior = this.state.noticiaDirecionada;
+      const candidata = anterior ? noticias.find(item => item.ID === anterior.ID) || await this.buscarNoticiaPorId(anterior.ID) : undefined;
+      const direcionada = candidata && this.podeExibirNoticia(candidata) ? candidata : undefined;
+      if (this.disposed || request !== this.noticiasRequestSeq) return;
+      this.setState(prevState => {
+        const expandida = noticias.find(noticia => noticia.ID === prevState.expandedNoticiaId)
+          || (direcionada?.ID === prevState.expandedNoticiaId ? direcionada : undefined);
+        const perdeuAcesso = prevState.noticiaDirecionada?.ID === prevState.expandedNoticiaId && !expandida;
         return {
-          noticiasReais: data.value,
-          expandedNoticiaId: expandida && !this.noticiaPodeExpandir(expandida) ? null : prevState.expandedNoticiaId
+          noticiasReais: noticias,
+          noticiaDirecionada: direcionada,
+          expandedNoticiaId: perdeuAcesso || (expandida && !this.noticiaPodeExpandir(expandida)) ? null : prevState.expandedNoticiaId
         };
+      }, () => {
+        this.direcionarNoticiaDaUrl().catch(() => { this.direcionamentoStatus = 'done'; });
       });
     } catch (e) {
       console.error("Erro ao buscar notícias:", e);
+      if (!this.disposed && request === this.noticiasRequestSeq) {
+        this.direcionarNoticiaDaUrl().catch(() => { this.direcionamentoStatus = 'done'; });
+      }
     }
   }
   private carregarMaisNoticias = () => {
@@ -1764,7 +1882,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   public render(): React.ReactElement<IHomeGrunnerProps> {
     const nomeUsuario = this.props.userDisplayName?.split(' ')[0] || 'Colaborador';
     const noticiaDestaque = this.state.noticiasReais[0];
-    const outrasNoticias = this.state.noticiasReais.slice(1);
+    const outrasNoticias = this.getOutrasNoticias();
 
     const userEmail = this.props.context.pageContext.user.email;
     const dataAtual = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -1877,7 +1995,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
           </div>
         </aside>
 
-        <div className={styles.contentArea}>
+        <div className={styles.contentArea} ref={this.contentAreaRef}>
           <header className={styles.header}>
             <div className={styles.headerLeft}>
               <img
@@ -1944,10 +2062,11 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
           </header>
 
           <main className={styles.grid}>
-            <section className={styles.newsSection}>
+            <section className={styles.newsSection} ref={this.newsSectionRef}>
               {noticiaDestaque && (
                 <div
                   className={styles.heroBanner}
+                  data-noticia-id={noticiaDestaque.ID}
                   style={this.state.expandedNoticiaId === noticiaDestaque.ID && this.noticiaPodeExpandir(noticiaDestaque) ? { marginBottom: 0, borderRadius: '20px 20px 0 0' } : {}}
                 >
                   {this.renderNewsCover(noticiaDestaque, 'banner')}
@@ -2019,7 +2138,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
                   const isExpanded = this.state.expandedNoticiaId === noticia.ID && this.noticiaPodeExpandir(noticia);
 
                   return (
-                    <div key={noticia.ID} style={isExpanded ? { gridColumn: '1 / -1' } : undefined}>
+                    <div key={noticia.ID} data-noticia-id={noticia.ID} style={isExpanded ? { gridColumn: '1 / -1' } : undefined}>
                       {isExpanded ? (
                         this.renderExpandedSubNewsCard(noticia)
                       ) : (
