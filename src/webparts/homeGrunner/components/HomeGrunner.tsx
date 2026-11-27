@@ -4,9 +4,391 @@ import { IHomeGrunnerProps } from './IHomeGrunnerProps';
 import { SPHttpClient, ISPHttpClientOptions } from '@microsoft/sp-http';
 import { MenuChamados } from '../../../shared/components/MenuChamado/MenuChamados';
 import { MSGraphClientV3 } from '@microsoft/sp-http';
+import { FocusTrapZone } from '@fluentui/react/lib/FocusTrapZone';
 
 const logoGrunner = "https://grunnerteccombr.sharepoint.com/sites/IntranetGrunner/SiteAssets/Logos/logo-grunner.png";
 const logoCompleta = "https://grunnerteccombr.sharepoint.com/sites/IntranetGrunner/SiteAssets/Logos/logo.png";
+
+interface INewsVideo {
+  url: string;
+  isMp4: boolean;
+  embedUrl?: string;
+}
+
+const getHyperlinkUrl = (value: unknown): string => {
+  if (typeof value === 'string') return value.trim();
+  if (value && typeof value === 'object') {
+    const url = (value as { Url?: unknown }).Url;
+    if (typeof url === 'string') return url.trim();
+  }
+  return '';
+};
+
+const getNewsVideo = (value: unknown): INewsVideo => {
+  const url = getHyperlinkUrl(value);
+  try {
+    if (!url) return { url: '', isMp4: false };
+    const parsed = new URL(url, window.location.href);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return { url: '', isMp4: false };
+    const video: INewsVideo = { url, isMp4: /\.mp4$/i.test(parsed.pathname) };
+    const host = parsed.hostname.toLowerCase().replace(/^(www\.|m\.|music\.)/, '');
+    if (host !== 'youtu.be' && host !== 'youtube.com' && host !== 'youtube-nocookie.com') return video;
+
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    const id = host === 'youtu.be' ? parts[0]
+      : parts[0] === 'watch' ? parsed.searchParams.get('v')
+        : ['embed', 'shorts', 'live', 'v'].indexOf(parts[0]) !== -1 ? parts[1] : '';
+    if (!id || !/^[\w-]{11}$/.test(id)) return video;
+
+    const embed = new URL(`https://${host === 'youtube-nocookie.com' ? host : 'www.youtube.com'}/embed/${id}`);
+    ['end', 'list', 'index', 'rel', 'cc_load_policy', 'hl'].forEach(key => {
+      const parameter = parsed.searchParams.get(key);
+      if (parameter) embed.searchParams.set(key, parameter);
+    });
+    const time = parsed.searchParams.get('start') || parsed.searchParams.get('t')
+      || new URLSearchParams(parsed.hash.slice(1)).get('t') || '';
+    const timeParts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(time);
+    const seconds = /^\d+$/.test(time) ? Number(time) : timeParts
+      ? Number(timeParts[1] || 0) * 3600 + Number(timeParts[2] || 0) * 60 + Number(timeParts[3] || 0) : 0;
+    if (seconds > 0) embed.searchParams.set('start', seconds.toString());
+    video.embedUrl = embed.toString();
+    return video;
+  } catch {
+    return { url: '', isMp4: false };
+  }
+};
+
+interface INewsVideoCoverProps {
+  url: string;
+  banner: boolean;
+  paused: boolean;
+  hasCover: boolean;
+  playerRef?: React.RefObject<HTMLVideoElement>;
+  muted?: boolean;
+  onMutedChange?: (muted: boolean) => void;
+  playbackLocked?: () => boolean;
+  hideVideo?: boolean;
+}
+
+// A fonte só é atribuída após a interseção; cards com capa nem montam este componente.
+const NewsVideoCover: React.FunctionComponent<INewsVideoCoverProps> = ({
+  url, banner, paused, hasCover, playerRef, muted = true, onMutedChange, playbackLocked, hideVideo = false
+}) => {
+  const layerRef = React.useRef<HTMLDivElement>(null);
+  const internalVideoRef = React.useRef<HTMLVideoElement>(null);
+  const videoRef = playerRef || internalVideoRef;
+  const [visible, setVisible] = React.useState(false);
+  const [pageVisible, setPageVisible] = React.useState(!document.hidden);
+  const [reducedMotion, setReducedMotion] = React.useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [loadRequested, setLoadRequested] = React.useState(false);
+  const [frameReady, setFrameReady] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = React.useState(false);
+  const canPlay = banner && visible && pageVisible && !paused && !reducedMotion && !failed;
+
+  React.useEffect(() => {
+    const layer = layerRef.current;
+    if (!layer) return;
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onVisibilityChange = (): void => setPageVisible(!document.hidden);
+    const onMotionChange = (): void => setReducedMotion(motionQuery.matches);
+    const observer = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver(entries => {
+      setVisible(entries.some(entry => entry.isIntersecting && entry.intersectionRatio > 0));
+    }) : undefined;
+    // IntersectionObserver também considera o recorte do contêiner rolável da Home.
+    if (observer) observer.observe(layer);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    motionQuery.addEventListener('change', onMotionChange);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      motionQuery.removeEventListener('change', onMotionChange);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (visible && pageVisible && !paused && (!banner || !reducedMotion || !hasCover)) setLoadRequested(true);
+  }, [visible, pageVisible, paused, banner, reducedMotion, hasCover]);
+
+  React.useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    let cancelled = false;
+    if (canPlay && !playbackLocked?.()) {
+      setAutoplayBlocked(false);
+      // Uma pausa ou a política de autoplay pode rejeitar play(); a rejeição é consumida.
+      try {
+        const playback = video.play();
+        if (playback) playback.catch(() => { if (!cancelled) setAutoplayBlocked(true); });
+      } catch {
+        setAutoplayBlocked(true);
+      }
+    } else {
+      video.pause();
+    }
+    return () => {
+      cancelled = true;
+      video.pause();
+    };
+  }, [canPlay, loadRequested, videoRef, playbackLocked]);
+
+  React.useEffect(() => {
+    if (!loadRequested || frameReady || failed || !visible || !pageVisible || paused
+      || (hasCover && (reducedMotion || autoplayBlocked))) return;
+    const timeout = window.setTimeout(() => setFailed(true), 15000);
+    return () => window.clearTimeout(timeout);
+  }, [loadRequested, frameReady, failed, visible, pageVisible, paused, hasCover, reducedMotion, autoplayBlocked]);
+
+  React.useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      if (video) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+    };
+  }, [loadRequested, failed, videoRef]);
+
+  const onFrameReady = (event: React.SyntheticEvent<HTMLVideoElement>): void => {
+    const video = event.currentTarget;
+    if (video.readyState < 2 || video.seeking) return;
+    setFrameReady(true);
+    if (!canPlay || autoplayBlocked) {
+      video.pause();
+      video.preload = 'none';
+    }
+  };
+
+  return (
+    <div ref={layerRef} className={styles.newsVideoLayer} aria-hidden="true">
+      {loadRequested && !failed && (
+        <video
+          ref={videoRef}
+          className={styles.newsCoverVideo}
+          style={{ opacity: frameReady && !hideVideo && !(hasCover && (reducedMotion || autoplayBlocked)) ? 1 : 0 }}
+          src={url}
+          autoPlay={canPlay && !autoplayBlocked}
+          controls={false}
+          muted={banner ? muted : true}
+          loop={banner}
+          playsInline
+          preload={canPlay && !autoplayBlocked ? 'auto' : frameReady || (hasCover && autoplayBlocked) ? 'none' : 'metadata'}
+          tabIndex={-1}
+          onVolumeChange={event => {
+            if (banner) onMutedChange?.(event.currentTarget.muted || event.currentTarget.volume === 0);
+          }}
+          onPlay={event => {
+            if (!canPlay || playbackLocked?.()) event.currentTarget.pause();
+          }}
+          onLoadedMetadata={event => {
+            const video = event.currentTarget;
+            if (video.currentTime === 0 && (!canPlay || autoplayBlocked)
+              && video.readyState < 2 && Number.isFinite(video.duration) && video.duration > 0) {
+              try {
+                // Um seek curto solicita o primeiro frame sem iniciar reprodução.
+                video.currentTime = Math.min(0.01, video.duration / 2);
+              } catch {
+                setFailed(true);
+              }
+            }
+          }}
+          onLoadedData={onFrameReady}
+          onSeeked={onFrameReady}
+          onError={() => setFailed(true)}
+        />
+      )}
+    </div>
+  );
+};
+
+interface INewsArticleVideoProps {
+  video: INewsVideo;
+  image: string;
+  playerRef: React.RefObject<HTMLVideoElement>;
+  suspended: boolean;
+  playbackLocked: () => boolean;
+}
+
+const NewsArticleVideo: React.FunctionComponent<INewsArticleVideoProps> = ({ video, image, playerRef, suspended, playbackLocked }) => {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    const player = playerRef.current;
+    return () => {
+      if (player) {
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
+    };
+  }, [playerRef]);
+  React.useEffect(() => {
+    if (suspended) playerRef.current?.pause();
+  }, [suspended, playerRef]);
+  return (
+    <div style={{ marginBottom: '30px' }}>
+      {failed ? (
+        <p role="status">Não foi possível carregar o vídeo. <a href={video.url} target="_blank" rel="noopener noreferrer">Abrir vídeo original</a></p>
+      ) : video.embedUrl ? (
+        <iframe
+          width="100%"
+          height="450"
+          src={suspended ? 'about:blank' : video.embedUrl}
+          title="Vídeo da Matéria"
+          frameBorder="0"
+          allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          allowFullScreen
+          onError={() => setFailed(true)}
+          style={{ borderRadius: '12px', boxShadow: '0 10px 25px rgba(0,0,0,0.1)' }}
+        />
+      ) : (
+        <video
+          ref={playerRef}
+          src={video.url}
+          poster={image || undefined}
+          width="100%"
+          controls
+          playsInline
+          preload="metadata"
+          onPlay={event => {
+            if (suspended || playbackLocked()) event.currentTarget.pause();
+          }}
+          onError={() => setFailed(true)}
+          style={{ borderRadius: '12px', boxShadow: '0 10px 25px rgba(0,0,0,0.1)', backgroundColor: '#000' }}
+        >
+          Seu navegador não suporta a exibição deste vídeo.
+        </video>
+      )}
+    </div>
+  );
+};
+
+const NewsVideoIcon: React.FunctionComponent<{ icon: 'volume' | 'muted' | 'maximize' | 'close' }> = ({ icon }) => (
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    {icon === 'volume' || icon === 'muted' ? (
+      <>
+        <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+        {icon === 'muted' ? <path d="m16 9 6 6m0-6-6 6" /> : (
+          <><path d="M15 8a6 6 0 0 1 0 8" /><path d="M18 5a10 10 0 0 1 0 14" /></>
+        )}
+      </>
+    ) : <path d={icon === 'maximize' ? 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5' : 'm6 6 12 12M18 6 6 18'} />}
+  </svg>
+);
+
+interface INewsVideoModalData {
+  url: string;
+  title: string;
+  image: string;
+}
+
+interface INewsVideoModalProps {
+  video: INewsVideoModalData;
+  onClose: () => void;
+}
+
+const NewsVideoModal: React.FunctionComponent<INewsVideoModalProps> = ({ video, onClose }) => {
+  const playerRef = React.useRef<HTMLVideoElement>(null);
+  const closeButtonRef = React.useRef<HTMLButtonElement>(null);
+  const closingRef = React.useRef(false);
+  const initializedRef = React.useRef(false);
+  const [failed, setFailed] = React.useState(false);
+  const close = React.useCallback((): void => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    const player = playerRef.current;
+    if (player) {
+      player.muted = true;
+      player.pause();
+    }
+    onClose();
+  }, [onClose]);
+
+  React.useLayoutEffect(() => {
+    closeButtonRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  React.useEffect(() => {
+    const player = playerRef.current;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      closingRef.current = true;
+      document.removeEventListener('keydown', onKeyDown, true);
+      if (player) {
+        player.muted = true;
+        player.pause();
+        player.removeAttribute('src');
+        player.load();
+      }
+    };
+  }, [close]);
+
+  return (
+    <div className={`${styles.modalOverlay} ${styles.newsVideoModalOverlay}`} onClick={event => {
+      if (event.target === event.currentTarget) close();
+    }}>
+      <FocusTrapZone
+        className={styles.newsVideoModalContent}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Vídeo: ${video.title}`}
+        firstFocusableTarget="button"
+        disableFirstFocus
+        disableRestoreFocus
+        isClickableOutsideFocusTrap
+      >
+        <button ref={closeButtonRef} type="button" className={`${styles.bannerVideoControlButton} ${styles.newsVideoCloseButton}`} onClick={close} aria-label="Fechar vídeo" title="Fechar vídeo">
+          <NewsVideoIcon icon="close" />
+        </button>
+        {failed ? (
+          <p className={styles.newsVideoModalError} role="status">Não foi possível carregar o vídeo. <a href={video.url} target="_blank" rel="noopener noreferrer">Abrir vídeo original</a></p>
+        ) : (
+          <video
+            ref={playerRef}
+            className={styles.newsModalVideo}
+            src={video.url}
+            poster={video.image || undefined}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={video.title}
+            onLoadedMetadata={event => {
+              const player = event.currentTarget;
+              if (closingRef.current || initializedRef.current) return;
+              // Inicializa uma vez por abertura; tela cheia nativa mantém o mesmo player.
+              initializedRef.current = true;
+              player.muted = false;
+              try {
+                player.currentTime = 0;
+                const playback = player.play();
+                if (playback) playback.then(() => {
+                  if (closingRef.current) { player.muted = true; player.pause(); }
+                }).catch(() => player.pause());
+              } catch {
+                player.pause();
+              }
+            }}
+            onPlay={event => {
+              if (closingRef.current) { event.currentTarget.muted = true; event.currentTarget.pause(); }
+            }}
+            onError={event => {
+              event.currentTarget.muted = true;
+              event.currentTarget.pause();
+              if (!closingRef.current) setFailed(true);
+            }}
+          >Seu navegador não suporta a exibição deste vídeo.</video>
+        )}
+      </FocusTrapZone>
+    </div>
+  );
+};
 
 interface IHomeGrunnerState {
   isChamadoModalOpen: boolean;
@@ -51,6 +433,8 @@ interface IHomeGrunnerState {
 
   isImageModalOpen: boolean;
   currentImageUrl: string;
+  isBannerMuted: boolean;
+  videoModal: INewsVideoModalData | null;
 
   filtroCelebracao: 'todos' | 'nascimento' | 'empresa';
   loadingCelebracoes: boolean;
@@ -64,6 +448,13 @@ interface IHomeGrunnerState {
 
 export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHomeGrunnerState> {
   private footerObserver?: MutationObserver;
+  private bannerVideoRef = React.createRef<HTMLVideoElement>();
+  private articleVideoRef = React.createRef<HTMLVideoElement>();
+  private videoModalActive = false;
+  private videoModalTrigger?: HTMLElement;
+  private videoModalScrollPositions: { element: HTMLElement; top: number; left: number }[] = [];
+  private videoModalRestoreFrame?: number;
+  private conteudoNoticiasCache = new WeakMap<object, { html: string; temConteudo: boolean }>();
 
   constructor(props: IHomeGrunnerProps) {
     super(props);
@@ -112,6 +503,8 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
 
       isImageModalOpen: false,
       currentImageUrl: '',
+      isBannerMuted: true,
+      videoModal: null,
 
       isQualidadeUser: false,
       isMenuProcedimentosOpen: false,
@@ -223,6 +616,72 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
     });
   }
 
+  private isNewsPlaybackLocked = (): boolean => this.videoModalActive;
+
+  private handleBannerMutedChange = (muted: boolean): void => {
+    if (this.state.isBannerMuted !== muted) this.setState({ isBannerMuted: muted });
+  }
+
+  private toggleBannerAudio = (event: React.MouseEvent<HTMLButtonElement>): void => {
+    event.stopPropagation();
+    if (this.videoModalActive) return;
+    const muted = !this.state.isBannerMuted;
+    const player = this.bannerVideoRef.current;
+    if (player) {
+      player.muted = muted;
+      if (!muted && player.volume === 0) player.volume = 1;
+    }
+    this.setState({ isBannerMuted: muted });
+  }
+
+  private abrirModalVideo = (noticia: any, event: React.MouseEvent<HTMLElement>): void => {
+    event.stopPropagation();
+    const video = getNewsVideo(noticia.VideoURL);
+    if (!video.isMp4 || this.videoModalActive) return;
+    if (this.videoModalRestoreFrame !== undefined) {
+      window.cancelAnimationFrame(this.videoModalRestoreFrame);
+      this.videoModalRestoreFrame = undefined;
+    }
+    // Inclui a área rolável da Home e os ancestrais do canvas SharePoint.
+    this.videoModalScrollPositions = [];
+    for (let element: HTMLElement | null = event.currentTarget; element; element = element.parentElement) {
+      this.videoModalScrollPositions.push({ element, top: element.scrollTop, left: element.scrollLeft });
+    }
+    // O bloqueio síncrono também impede play() pendente antes do próximo render.
+    this.videoModalActive = true;
+    const player = this.bannerVideoRef.current;
+    if (player) { player.muted = true; player.pause(); }
+    this.articleVideoRef.current?.pause();
+    this.videoModalTrigger = event.currentTarget;
+    this.setState({
+      isBannerMuted: true,
+      videoModal: { url: video.url, title: noticia.Title, image: this.getImagemNoticia(noticia) }
+    });
+  }
+
+  private fecharModalVideo = (): void => {
+    // O modal já foi silenciado e pausado; a posição do banner permanece intacta.
+    const player = this.bannerVideoRef.current;
+    if (player) player.muted = true;
+    const trigger = this.videoModalTrigger;
+    const scrollPositions = this.videoModalScrollPositions;
+    this.videoModalScrollPositions = [];
+    this.setState({ videoModal: null, isBannerMuted: true }, () => {
+      this.videoModalActive = false;
+      this.videoModalTrigger = undefined;
+      this.videoModalRestoreFrame = window.requestAnimationFrame(() => {
+        this.videoModalRestoreFrame = undefined;
+        if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+        scrollPositions.forEach(({ element, top, left }) => {
+          if (element.isConnected) {
+            element.scrollTop = top;
+            element.scrollLeft = left;
+          }
+        });
+      });
+    });
+  }
+
   public componentDidMount(): void {
     this.carregarDadosIniciais();
 
@@ -256,6 +715,14 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   }
 
   public componentWillUnmount(): void {
+    if (this.videoModalRestoreFrame !== undefined) window.cancelAnimationFrame(this.videoModalRestoreFrame);
+    this.videoModalScrollPositions = [];
+    this.videoModalActive = true;
+    if (this.bannerVideoRef.current) {
+      this.bannerVideoRef.current.muted = true;
+      this.bannerVideoRef.current.pause();
+    }
+    this.articleVideoRef.current?.pause();
     if (this.footerObserver) {
       this.footerObserver.disconnect();
     }
@@ -499,11 +966,11 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
             <div class="date-location">Lençóis Paulista, ${dataPublicacao}</div>
           </div>
           
-          <div class="image-wrapper">
+          ${imagemURL ? `<div class="image-wrapper">
             <div class="image-container">
-              <img src="${imagemURL}" alt="Arte da Notícia" />
+              <img src="${imagemURL.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}" alt="Arte da Notícia" onerror="this.closest('.image-wrapper').remove()" />
             </div>
-          </div>
+          </div>` : ''}
           
           <div class="content-area">
             ${conteudoCompleto}
@@ -812,7 +1279,13 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
       const response = await this.props.context.spHttpClient.get(url, SPHttpClient.configurations.v1);
       const data = await response.json();
 
-      if (data?.value) this.setState({ noticiasReais: data.value });
+      if (data?.value) this.setState(prevState => {
+        const expandida = data.value.find((noticia: { ID: number }) => noticia.ID === prevState.expandedNoticiaId);
+        return {
+          noticiasReais: data.value,
+          expandedNoticiaId: expandida && !this.noticiaPodeExpandir(expandida) ? null : prevState.expandedNoticiaId
+        };
+      });
     } catch (e) {
       console.error("Erro ao buscar notícias:", e);
     }
@@ -1026,16 +1499,51 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
 
   private noticiaTemConteudo = (noticia: any): boolean => {
     const conteudo = (noticia?.ConteudoNoticia || '').toString().trim();
-    return conteudo.length > 0;
+    if (!conteudo) return false;
+    const cached = this.conteudoNoticiasCache.get(noticia);
+    if (cached && cached.html === conteudo) return cached.temConteudo;
+
+    // O template é inerte: apenas a cópia é analisada, sem carregar mídias ou alterar o HTML editorial.
+    const template = document.createElement('template');
+    template.innerHTML = conteudo;
+    template.content.querySelectorAll('script, style, noscript, template, [hidden]').forEach(element => element.remove());
+    const texto = (template.content.textContent || '').replace(/[\s\u00ad\u200b-\u200d\u2060\ufeff]/g, '');
+    const midias = template.content.querySelectorAll(
+      'img, picture source, video, video source, audio, audio source, iframe, object, embed, svg'
+    );
+    const temMidia = Array.prototype.some.call(midias, (element: Element) => {
+      if (element.localName === 'svg') return !!element.querySelector('path[d], circle, rect, line, polygon, polyline, ellipse, image, use');
+      return ['src', 'srcset', 'data'].some(attribute => !!element.getAttribute(attribute)?.trim());
+    });
+    const temConteudo = texto.length > 0 || temMidia;
+    this.conteudoNoticiasCache.set(noticia, { html: conteudo, temConteudo });
+    return temConteudo;
   }
 
-  private handleReadMore = (noticia: any): void => {
+  private noticiaPodeExpandir = (noticia: any): boolean => {
+    const video = getNewsVideo(noticia?.VideoURL);
+    return this.noticiaTemConteudo(noticia) || (!!video.url && !video.isMp4);
+  }
+
+  private getNoticiaActionLabel = (noticia: any): string => {
+    if (this.noticiaPodeExpandir(noticia)) {
+      return this.state.expandedNoticiaId === noticia.ID ? '✕ Fechar Matéria' : 'Ler Matéria ➔';
+    }
+    return getNewsVideo(noticia?.VideoURL).isMp4 ? 'Assistir Vídeo' : 'Abrir Link ➔';
+  }
+
+  private handleReadMore = (noticia: any, event: React.MouseEvent<HTMLElement>): void => {
     if (!noticia) return;
 
-    if (this.noticiaTemConteudo(noticia)) {
+    if (this.noticiaPodeExpandir(noticia)) {
       this.setState((prevState) => ({
         expandedNoticiaId: prevState.expandedNoticiaId === noticia.ID ? null : noticia.ID
       }));
+      return;
+    }
+
+    if (getNewsVideo(noticia.VideoURL).isMp4) {
+      this.abrirModalVideo(noticia, event);
       return;
     }
 
@@ -1045,51 +1553,126 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   }
 
   private getImagemNoticia = (noticia: any): string => {
-    if (noticia.Attachments && noticia.AttachmentFiles && noticia.AttachmentFiles.length > 0) {
-      return noticia.AttachmentFiles[0].ServerRelativeUrl;
+    if (noticia.Attachments && noticia.AttachmentFiles) {
+      const imagem = noticia.AttachmentFiles.find((file: { ServerRelativeUrl: string }) =>
+        /\.(avif|bmp|gif|ico|jpe?g|png|svg|webp)(?:$|[?#])/i.test(file.ServerRelativeUrl));
+      if (imagem) return imagem.ServerRelativeUrl;
     }
-    return noticia.ImagemURL || '';
+    return getHyperlinkUrl(noticia.ImagemURL);
+  }
+
+  private renderNewsCover = (noticia: any, mode: 'banner' | 'card' | 'expanded'): React.ReactNode => {
+    const image = this.getImagemNoticia(noticia);
+    const video = getNewsVideo(noticia.VideoURL);
+    const isCard = mode === 'card';
+    const isBanner = mode === 'banner';
+    const staticBanner = isBanner && this.state.expandedNoticiaId === noticia.ID && this.noticiaPodeExpandir(noticia);
+    return (
+      <div
+        className={`${isCard ? styles.smallNewsImg : styles.heroImage} ${styles.newsMedia}`}
+        style={{ backgroundImage: image ? `url(${JSON.stringify(image)})` : undefined, cursor: image ? 'pointer' : 'default' }}
+        onClick={image ? (event) => this.abrirModalImagem(image, event) : undefined}
+      >
+        {video.isMp4 && (isBanner || !image) && (
+          <NewsVideoCover
+            key={`${noticia.ID}-${video.url}`}
+            url={video.url}
+            banner={isBanner}
+            paused={!!this.state.videoModal || (mode !== 'expanded' && this.state.expandedNoticiaId !== null)}
+            hasCover={!!image}
+            playerRef={isBanner ? this.bannerVideoRef : undefined}
+            muted={isBanner ? this.state.isBannerMuted : true}
+            onMutedChange={isBanner ? this.handleBannerMutedChange : undefined}
+            playbackLocked={this.isNewsPlaybackLocked}
+            hideVideo={staticBanner}
+          />
+        )}
+        {video.isMp4 && staticBanner && !image && (
+          <NewsVideoCover
+            key={`${noticia.ID}-${video.url}-expanded-preview`}
+            url={video.url}
+            banner={false}
+            paused={!!this.state.videoModal}
+            hasCover={false}
+            playbackLocked={this.isNewsPlaybackLocked}
+          />
+        )}
+        {isCard && this.renderNewsPlayButton(noticia)}
+      </div>
+    );
+  }
+
+  private renderNewsPlayButton = (noticia: any, expanded = false): React.ReactNode => {
+    if (!getNewsVideo(noticia.VideoURL).isMp4) return null;
+    if (expanded && (this.state.expandedNoticiaId !== noticia.ID || !this.noticiaPodeExpandir(noticia))) return null;
+    return (
+      <button
+        type="button"
+        className={styles.newsPlayButton}
+        style={expanded ? { zIndex: 3 } : undefined}
+        aria-label={`Assistir vídeo: ${noticia.Title}`}
+        title="Assistir vídeo"
+        aria-haspopup="dialog"
+        onClick={event => this.abrirModalVideo(noticia, event)}
+      >
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M8 5v14l11-7z" fill="currentColor" />
+        </svg>
+      </button>
+    );
+  }
+
+  private renderBannerVideoControls = (noticia: any): React.ReactNode => {
+    if (!getNewsVideo(noticia.VideoURL).isMp4) return null;
+    const audioLabel = this.state.isBannerMuted ? 'Ativar áudio' : 'Desativar áudio';
+    return (
+      <div className={styles.bannerVideoControls} role="group" aria-label="Controles do vídeo do banner">
+        <button
+          type="button"
+          className={styles.bannerVideoControlButton}
+          onClick={this.toggleBannerAudio}
+          title={audioLabel}
+          aria-label="Áudio do vídeo do banner"
+          aria-pressed={!this.state.isBannerMuted}
+        >
+          <NewsVideoIcon icon={this.state.isBannerMuted ? 'muted' : 'volume'} />
+        </button>
+        <button
+          type="button"
+          className={styles.bannerVideoControlButton}
+          onClick={event => this.abrirModalVideo(noticia, event)}
+          title="Ampliar vídeo"
+          aria-label={`Ampliar vídeo: ${noticia.Title}`}
+          aria-haspopup="dialog"
+        >
+          <NewsVideoIcon icon="maximize" />
+        </button>
+      </div>
+    );
   }
 
   private renderExpandedMainNews = (noticia: any): React.ReactNode => {
-    if (!noticia || this.state.expandedNoticiaId !== noticia.ID || !this.noticiaTemConteudo(noticia)) {
+    if (!noticia || this.state.expandedNoticiaId !== noticia.ID || !this.noticiaPodeExpandir(noticia)) {
       return null;
     }
 
+    const video = getNewsVideo(noticia.VideoURL);
     return (
       <div className={styles.expandedArticleWrapper}>
 
-        {/* 🚀 BLOCO INTELIGENTE: Verifica se é YouTube ou Vídeo Direto (MP4) */}
-        {noticia.VideoURL && (
-          <div style={{ marginBottom: '30px' }}>
-            {noticia.VideoURL.includes('youtube.com') || noticia.VideoURL.includes('youtu.be') ? (
-              /* Renderiza iFrame se for YouTube */
-              <iframe
-                width="100%"
-                height="450"
-                src={noticia.VideoURL}
-                title="Vídeo da Matéria"
-                frameBorder="0"
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                allowFullScreen
-                style={{ borderRadius: '12px', boxShadow: '0 10px 25px rgba(0,0,0,0.1)' }}
-              />
-            ) : (
-              /* Renderiza Player Nativo se for vídeo interno (SharePoint/MP4) */
-              <video
-                width="100%"
-                controls
-                style={{ borderRadius: '12px', boxShadow: '0 10px 25px rgba(0,0,0,0.1)', backgroundColor: '#000' }}
-              >
-                <source src={noticia.VideoURL} type="video/mp4" />
-                Seu navegador não suporta a exibição deste vídeo.
-              </video>
-            )}
-          </div>
+        {video.url && !video.isMp4 && (
+          <NewsArticleVideo
+            key={`${noticia.ID}-${video.url}`}
+            video={video}
+            image={this.getImagemNoticia(noticia)}
+            playerRef={this.articleVideoRef}
+            suspended={!!this.state.videoModal}
+            playbackLocked={this.isNewsPlaybackLocked}
+          />
         )}
 
         {/* Texto original da matéria */}
-        <div dangerouslySetInnerHTML={{ __html: noticia.ConteudoNoticia }} />
+        {this.noticiaTemConteudo(noticia) && <div dangerouslySetInnerHTML={{ __html: noticia.ConteudoNoticia }} />}
 
         {noticia.LinkNoticia && (
           <div style={{ marginTop: '35px', display: 'flex', justifyContent: 'flex-start' }}>
@@ -1106,20 +1689,15 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   }
 
   private renderExpandedSubNewsCard = (noticia: any): React.ReactNode => {
-    if (!noticia || this.state.expandedNoticiaId !== noticia.ID || !this.noticiaTemConteudo(noticia)) {
+    if (!noticia || this.state.expandedNoticiaId !== noticia.ID || !this.noticiaPodeExpandir(noticia)) {
       return null;
     }
-
-    const imagemExibicao = this.getImagemNoticia(noticia);
 
     return (
       <div style={{ width: '100%', display: 'flex', flexDirection: 'column' }}>
         <div className={styles.heroBanner} style={{ marginBottom: 0, borderRadius: '20px 20px 0 0' }}>
-          <div
-            className={styles.heroImage}
-            style={{ backgroundImage: `url('${imagemExibicao}')`, cursor: 'pointer' }}
-            onClick={(e) => this.abrirModalImagem(imagemExibicao, e)}
-          />
+          {this.renderNewsCover(noticia, 'expanded')}
+          {this.renderNewsPlayButton(noticia, true)}
           <div className={styles.heroOverlay}>
 
             {/* AVISO DE RASCUNHO EXCLUSIVO DO MARKETING */}
@@ -1170,7 +1748,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
               <button
                 className={styles.readMoreBtn}
                 style={{ backgroundColor: '#DC2626', boxShadow: '0 4px 14px rgba(220, 38, 38, 0.3)' }}
-                onClick={() => this.handleReadMore(noticia)}
+                onClick={event => this.handleReadMore(noticia, event)}
               >
                 ✕ Fechar Matéria
               </button>
@@ -1370,13 +1948,11 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
               {noticiaDestaque && (
                 <div
                   className={styles.heroBanner}
-                  style={this.state.expandedNoticiaId === noticiaDestaque.ID ? { marginBottom: 0, borderRadius: '20px 20px 0 0' } : {}}
+                  style={this.state.expandedNoticiaId === noticiaDestaque.ID && this.noticiaPodeExpandir(noticiaDestaque) ? { marginBottom: 0, borderRadius: '20px 20px 0 0' } : {}}
                 >
-                  <div
-                    className={styles.heroImage}
-                    style={{ backgroundImage: `url('${this.getImagemNoticia(noticiaDestaque)}')`, cursor: 'pointer' }}
-                    onClick={(e) => this.abrirModalImagem(this.getImagemNoticia(noticiaDestaque), e)}
-                  />
+                  {this.renderNewsCover(noticiaDestaque, 'banner')}
+                  {this.renderBannerVideoControls(noticiaDestaque)}
+                  {this.renderNewsPlayButton(noticiaDestaque, true)}
                   <div className={styles.heroOverlay}>
 
                     {/* AVISO DE RASCUNHO */}
@@ -1412,7 +1988,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
                         💬 <span>{this.getCommentsCount(noticiaDestaque.ID)}</span>
                       </button>
 
-                      {this.state.isMarketingUser && this.state.expandedNoticiaId === noticiaDestaque.ID && (
+                      {this.state.isMarketingUser && this.state.expandedNoticiaId === noticiaDestaque.ID && this.noticiaPodeExpandir(noticiaDestaque) && (
                         <button
                           className={styles.actionBtnLight}
                           onClick={(e) => {
@@ -1426,13 +2002,10 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
 
                       <button
                         className={styles.readMoreBtn}
-                        onClick={() => this.handleReadMore(noticiaDestaque)}
+                        onClick={event => this.handleReadMore(noticiaDestaque, event)}
+                        aria-haspopup={!this.noticiaPodeExpandir(noticiaDestaque) && getNewsVideo(noticiaDestaque.VideoURL).isMp4 ? 'dialog' : undefined}
                       >
-                        {this.noticiaTemConteudo(noticiaDestaque)
-                          ? this.state.expandedNoticiaId === noticiaDestaque.ID
-                            ? '✕ Fechar Matéria'
-                            : 'Ler Matéria ➔'
-                          : 'Abrir Link ➔'}
+                        {this.getNoticiaActionLabel(noticiaDestaque)}
                       </button>
                     </div>
                   </div>
@@ -1442,20 +2015,16 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
               {this.renderExpandedMainNews(noticiaDestaque)}
 
               <div className={styles.subNewsGrid}>
-                {outrasNoticias.map((noticia, i) => {
-                  const isExpanded = this.state.expandedNoticiaId === noticia.ID && this.noticiaTemConteudo(noticia);
+                {outrasNoticias.map((noticia) => {
+                  const isExpanded = this.state.expandedNoticiaId === noticia.ID && this.noticiaPodeExpandir(noticia);
 
                   return (
-                    <div key={i} style={isExpanded ? { gridColumn: '1 / -1' } : undefined}>
+                    <div key={noticia.ID} style={isExpanded ? { gridColumn: '1 / -1' } : undefined}>
                       {isExpanded ? (
                         this.renderExpandedSubNewsCard(noticia)
                       ) : (
                         <div className={styles.cardNewsSmall} style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-                          <div
-                            className={styles.smallNewsImg}
-                            style={{ backgroundImage: `url('${this.getImagemNoticia(noticia)}')`, cursor: 'pointer' }}
-                            onClick={(e) => this.abrirModalImagem(this.getImagemNoticia(noticia), e)}
-                          />
+                          {this.renderNewsCover(noticia, 'card')}
                           <div className={styles.smallNewsContent} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, padding: '24px' }}>
 
                             {noticia.StatusNoticia === 'Rascunho' && (
@@ -1470,7 +2039,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
 
                             <h3
                               style={{ margin: '0 0 10px 0', cursor: 'pointer', lineHeight: 1.4 }}
-                              onClick={() => this.noticiaTemConteudo(noticia) ? this.handleReadMore(noticia) : window.open(noticia.LinkNoticia, '_blank')}
+                              onClick={event => this.handleReadMore(noticia, event)}
                             >
                               {noticia.Title}
                             </h3>
@@ -1509,10 +2078,11 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
 
                             <div>
                               <button
-                                onClick={() => this.handleReadMore(noticia)}
+                                onClick={event => this.handleReadMore(noticia, event)}
+                                aria-haspopup={!this.noticiaPodeExpandir(noticia) && getNewsVideo(noticia.VideoURL).isMp4 ? 'dialog' : undefined}
                                 style={{ width: '100%', backgroundColor: '#2E5C31', color: 'white', border: 'none', padding: '12px', borderRadius: '8px', fontWeight: 'bold', fontSize: '14px', cursor: 'pointer' }}
                               >
-                                {this.noticiaTemConteudo(noticia) ? 'Ler Matéria ➔' : 'Abrir Link ➔'}
+                                {this.getNoticiaActionLabel(noticia)}
                               </button>
                             </div>
 
@@ -1725,6 +2295,14 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
               />
             </div>
           </div>
+        )}
+
+        {this.state.videoModal && (
+          <NewsVideoModal
+            key={this.state.videoModal.url}
+            video={this.state.videoModal}
+            onClose={this.fecharModalVideo}
+          />
         )}
 
         {/* MODAL DE IMAGEM (LIGHTBOX) */}

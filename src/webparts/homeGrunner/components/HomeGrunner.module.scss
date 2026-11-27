@@ -493,6 +493,159 @@ $text-light: #6B7280;
   }
 }
 
+.newsMedia {
+  overflow: hidden;
+  background-color: $grunner-dark;
+}
+
+.newsVideoLayer,
+.newsCoverVideo {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.newsCoverVideo {
+  object-fit: cover;
+}
+
+.bannerVideoControls {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  z-index: 3;
+  display: flex;
+  gap: 8px;
+
+  @media (max-width: 850px) {
+    top: 12px;
+    right: 12px;
+  }
+}
+
+.bannerVideoControlButton {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+
+  &:hover {
+    background: rgba(0, 0, 0, 0.9);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.5);
+  }
+
+  &:focus-visible {
+    outline: 3px solid $grunner-accent;
+    outline-offset: 3px;
+  }
+}
+
+.newsVideoModalOverlay {
+  box-sizing: border-box;
+  background: rgba(0, 0, 0, 0.85);
+  z-index: 100000;
+}
+
+.newsVideoModalContent {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 1100px;
+  max-width: 100%;
+  height: 80vh;
+  max-height: 780px;
+  padding: 60px 12px 12px;
+  border-radius: 12px;
+  background: #080b06;
+  box-shadow: 0 25px 50px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+
+.newsModalVideo {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  background: #000;
+  border-radius: 8px;
+}
+
+.newsVideoCloseButton {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 1;
+}
+
+.newsVideoModalError {
+  color: white;
+
+  a {
+    color: $grunner-accent;
+  }
+}
+
+.newsPlayButton {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: rgba($grunner-green, 0.9);
+  color: white;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+
+  &:hover {
+    background: $grunner-green;
+  }
+
+  &:focus-visible {
+    outline: 3px solid $grunner-accent;
+    outline-offset: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bannerVideoControlButton {
+    transition: none;
+  }
+
+  .heroBanner .heroImage {
+    transition: none;
+  }
+
+  .heroBanner:hover .heroImage {
+    transform: none;
+  }
+}
+
 /* =======================================
    BOTÕES UX/UI MODERNOS 
 ======================================= */
@@ -662,7 +815,9 @@ $text-light: #6B7280;
   }
 
   .smallNewsImg {
+    position: relative;
     height: 180px;
+    flex-shrink: 0;
     background-size: cover;
     background-position: center;
     cursor: pointer;
