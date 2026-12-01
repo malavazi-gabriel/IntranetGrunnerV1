@@ -63,6 +63,8 @@ Foram identificados **12 recursos**: oito listas, duas bibliotecas operacionais 
 
 O esquema observado no código está em [DATA-DICTIONARY.md](DATA-DICTIONARY.md). A confirmação definitiva deve ser feita exportando as configurações reais das listas.
 
+Recurso adicional **opcional, proposto e não provisionado**: lista `ConfiguracoesIntranet`, no mesmo site da Home, para controlar o tema sazonal do cabeçalho. Existência e compatibilidade no tenant: **PENDENTE**. Leitura para colaboradores, edição de itens para TI. Sua ausência não impede o funcionamento da Intranet. Não está incluída na contagem de recursos anteriores. Ver estrutura e procedimento manual em [SEASONAL-THEMES.md](SEASONAL-THEMES.md).
+
 ## Grupos e regras de acesso
 
 | Regra | Uso | Fonte |

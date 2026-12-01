@@ -2,6 +2,17 @@
 
 Este dicionário foi derivado do código-fonte. Ele descreve os nomes internos que a aplicação espera, mas **não substitui** a exportação do esquema real do SharePoint. Tipo, obrigatoriedade, valor padrão, índice e unicidade devem ser confirmados no ambiente.
 
+## Configuração sazonal — `ConfiguracoesIntranet` (opcional, não provisionada)
+
+| Campo interno | Tipo esperado | Finalidade |
+|---|---|---|
+| `Title` | Uma linha de texto | Chave do tema; um único item `Natal` |
+| `TemaAtivo` | Sim/Não | Ativação manual, padrão Não |
+| `DataInicio` | Data e hora, Somente data | Primeiro dia, incluído |
+| `DataFim` | Data e hora, Somente data | Último dia, incluído |
+
+O dia corrente é calculado em Brasília; as colunas representam dias de calendário. Intervalo inicial proposto: 01/12/2026 a 25/12/2026. Leitura para colaboradores e edição de itens para TI. Ausência ou configuração inválida mantém o cabeçalho original. Criação manual e homologação: [SEASONAL-THEMES.md](SEASONAL-THEMES.md).
+
 ## Notícias — `NoticiasGrunner`
 
 | Campo interno | Finalidade observada |

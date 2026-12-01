@@ -5,9 +5,20 @@ import { SPHttpClient, ISPHttpClientOptions } from '@microsoft/sp-http';
 import { MenuChamados } from '../../../shared/components/MenuChamado/MenuChamados';
 import { MSGraphClientV3 } from '@microsoft/sp-http';
 import { FocusTrapZone } from '@fluentui/react/lib/FocusTrapZone';
+import SeasonalHeader from './SeasonalHeader';
 
 const logoGrunner = "https://grunnerteccombr.sharepoint.com/sites/IntranetGrunner/SiteAssets/Logos/logo-grunner.png";
 const logoCompleta = "https://grunnerteccombr.sharepoint.com/sites/IntranetGrunner/SiteAssets/Logos/logo.png";
+
+const HeaderProfileAvatar: React.FunctionComponent<{ photoUrl: string }> = ({ photoUrl }) => {
+  const [failedPhotoUrl, setFailedPhotoUrl] = React.useState<string>();
+  return failedPhotoUrl === photoUrl ? (
+    <svg className={`${styles.userAvatar} ${styles.userAvatarFallback}`} viewBox="0 0 85 85" role="img" aria-label="Perfil do colaborador sem foto">
+      <circle cx="42.5" cy="30" r="14" fill="currentColor" opacity="0.8" />
+      <path d="M14 82V72C14 56 26 49 42.5 49S71 56 71 72V82Z" fill="currentColor" opacity="0.8" />
+    </svg>
+  ) : <img src={photoUrl} alt="Perfil" className={styles.userAvatar} onError={() => setFailedPhotoUrl(photoUrl)} />;
+};
 
 interface INewsVideo {
   url: string;
@@ -468,6 +479,8 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
   private conteudoNoticiasCache = new WeakMap<object, { html: string; temConteudo: boolean }>();
   private readonly camposNoticias = 'ID,Title,Resumo,ImagemURL,VideoURL,LinkNoticia,ConteudoNoticia,StatusNoticia,Created,Attachments,AttachmentFiles/ServerRelativeUrl';
   private contentAreaRef = React.createRef<HTMLDivElement>();
+  private avatarDecorationRef = React.createRef<HTMLSpanElement>();
+  private seasonalGreetingRef = React.createRef<HTMLSpanElement>();
   private newsSectionRef = React.createRef<HTMLElement>();
   private noticiaLinkId?: number;
   private direcionamentoStatus: 'pending' | 'processing' | 'done' = 'pending';
@@ -1996,18 +2009,28 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
         </aside>
 
         <div className={styles.contentArea} ref={this.contentAreaRef}>
-          <header className={styles.header}>
+          <SeasonalHeader
+            className={styles.header}
+            client={this.props.context.spHttpClient}
+            webUrl={this.props.context.pageContext.web.absoluteUrl}
+            isServedFromLocalhost={this.props.context.isServedFromLocalhost === true}
+            avatarDecorationTarget={this.avatarDecorationRef}
+            greetingTarget={this.seasonalGreetingRef}
+          >
             <div className={styles.headerLeft}>
-              <img
-                src={`${this.props.context.pageContext.web.absoluteUrl}/_layouts/15/userphoto.aspx?size=L&accountname=${userEmail}`}
-                alt="Perfil"
-                className={styles.userAvatar}
-                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-              />
+              <span className={styles.avatarFrame}>
+                <span className={styles.avatarPicture}>
+                  <HeaderProfileAvatar photoUrl={`${this.props.context.pageContext.web.absoluteUrl}/_layouts/15/userphoto.aspx?size=L&accountname=${encodeURIComponent(userEmail)}`} />
+                  <span ref={this.avatarDecorationRef} className={styles.avatarDecoration} />
+                </span>
+              </span>
               <div className={styles.headerText}>
                 <h1>Olá, {nomeUsuario}!</h1>
                 <p>Bem-vindo à Intranet Grunner • O seu ecossistema agro e tecnológico</p>
-                <span className={styles.dateBadge}>📅 {dataAtual.charAt(0).toUpperCase() + dataAtual.slice(1)}</span>
+                <span className={styles.dateStack}>
+                  <span className={styles.dateBadge}>📅 {dataAtual.charAt(0).toUpperCase() + dataAtual.slice(1)}</span>
+                  <span ref={this.seasonalGreetingRef} className={styles.seasonalGreetingSlot} />
+                </span>
               </div>
             </div>
 
@@ -2059,7 +2082,7 @@ export default class HomeGrunner extends React.Component<IHomeGrunnerProps, IHom
                 </div>
               )}
             </div>
-          </header>
+          </SeasonalHeader>
 
           <main className={styles.grid}>
             <section className={styles.newsSection} ref={this.newsSectionRef}>

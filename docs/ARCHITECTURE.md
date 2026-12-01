@@ -47,7 +47,7 @@ Todos declaram suporte a SharePoint Web Part, Teams Personal App, Teams Tab e Sh
 - `MSGraphClientV3` para Microsoft Graph
 - `fetch` para o serviço administrativo de chamados
 
-O módulo de ativos possui um serviço separado em `SharePointService.ts`. Os demais módulos misturam interface, regra e acesso a dados nos componentes React. Essa diferença deve orientar a refatoração futura.
+O módulo de ativos possui um serviço separado em `SharePointService.ts`. O tema sazonal da Home isola a consulta opcional em `SeasonalThemeService.ts`; as demais consultas da Home continuam nos componentes React. Essa diferença deve orientar a refatoração futura.
 
 ### Dados e documentos
 
@@ -61,6 +61,8 @@ O módulo de ativos possui um serviço separado em `SharePointService.ts`. Os de
 ## Fluxos principais
 
 ### Home
+
+O cabeçalho de boas-vindas é renderizado por `SeasonalHeader.tsx`, preservando os filhos e estilos originais de `HomeGrunner.tsx`. O componente mantém estado e revalidação próprios para o tema Natal, sem acoplar o carregamento à Home. `SeasonalThemeService.ts` lê `ConfiguracoesIntranet` via `SPHttpClient`, valida `TemaAtivo` e o intervalo inclusivo de dias em Brasília e retorna ao original diante de ausência, duplicação ou falha. A consulta ocorre na montagem, por foco/visibilidade e a cada cinco minutos, antecipada para a virada do dia. Animações CSS decorativas ficam em uma camada absoluta recortada, sem limitar o painel de notificações. Uma prévia de homologação exige simultaneamente `DEBUG` e bundles servidos do localhost. A lista é proposta e não foi provisionada por código; esquema, permissões, operação e testes estão em [SEASONAL-THEMES.md](SEASONAL-THEMES.md).
 
 1. Identifica o usuário logado.
 2. Verifica acesso de Marketing e Qualidade.
